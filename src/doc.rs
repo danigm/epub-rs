@@ -911,18 +911,6 @@ impl<R: Read + Seek> EpubDoc<R> {
         });
     }
 
-    // Forcibly converts separators in a filepath to unix separators to
-    // to ensure that ZipArchive's by_name method will retrieve the proper
-    // file. Failing to convert to unix-style on Windows causes the
-    // ZipArchive not to find the file.
-    fn convert_path_seps<P: AsRef<Path>>(&self, href: P) -> PathBuf {
-        let mut path = self.root_base.join(href);
-        if cfg!(windows) {
-            path = PathBuf::from(path.to_string_lossy().replace('\\', "/"));
-        }
-        path
-    }
-
     fn insert_resource(&mut self, item: &xmlutils::XMLNode) -> Result<(), XMLError> {
         let id = item
             .get_attr("id")
@@ -938,7 +926,7 @@ impl<R: Read + Seek> EpubDoc<R> {
         self.resources.insert(
             id,
             ResourceItem {
-                path: self.convert_path_seps(href),
+                path: resolve_href(&self.root_base, &href),
                 mime,
                 properties,
             },
@@ -1007,7 +995,8 @@ impl<R: Read + Seek> EpubDoc<R> {
                 .and_then(|n| n.parse::<usize>().ok());
             let content = item
                 .find("content")
-                .and_then(|c| c.borrow().get_attr("src").map(|p| ncx_base_path.join(p)));
+                .and_then(|c| c.borrow().get_attr("src"))
+                .map(|src| resolve_href(ncx_base_path, &src));
 
             let label = item.find("navLabel").and_then(|l| {
                 l.borrow()
@@ -1045,6 +1034,29 @@ fn get_root_file(container: &[u8]) -> Result<PathBuf, DocError> {
         .ok_or_else(|| XMLError::AttrNotFound("full-path".into()))?;
 
     Ok(PathBuf::from(attr))
+}
+
+// Joins an href to the directory of the file it comes from, the way the zip
+// archive names its entries: with unix separators, also on Windows, and without
+// any `.` or `..` left. A `..` that goes above the root stays at the root.
+fn resolve_href(base: &Path, href: &str) -> PathBuf {
+    let mut path = base.join(href).to_string_lossy().into_owned();
+    if cfg!(windows) {
+        path = path.replace('\\', "/");
+    }
+
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+
+    PathBuf::from(parts.join("/"))
 }
 
 fn build_epub_uri<P: AsRef<Path>>(path: P, append: &str) -> String {
